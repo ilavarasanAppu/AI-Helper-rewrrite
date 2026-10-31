@@ -3,3 +3,9 @@ __pycache__/
 *.pyc
 history.json
 nul
+
+# Local Credential Isolation & Git Security (Global Rule)
+credentials/
+whatsapp_sessions/
+*.db*
+.env*

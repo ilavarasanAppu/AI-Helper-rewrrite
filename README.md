@@ -109,19 +109,26 @@ Press `Ctrl + Alt + G` to open the Quick Bar — a floating, always-on-top windo
 
 - Type any question or request and get an AI response
 - Use quick action buttons on selected/clipboard text:
-     - **✍️ Rewrite** — Polish and improve text clarity & grammar (GRAMMAR REWRITE ENGINE, low temperature)
-  - **💬 Answer** — Get a short, direct answer only (no explanations)
+  - **✍️ Rewrite** — Polish and improve text clarity & grammar
+  - **🪶 Feather** — Lighten & soften tone; breezy, concise, natural phrasing without stiff jargon
+  - **🔤 Grammar** — Strict typo, spelling, and grammar correction without altering tone
+  - **✨ Improve** — Enhance vocabulary, elegance, and clarity
+  - **💼 Pro** — Polish text into executive-ready corporate communication
+  - **📋 Plan** — Break down objectives into step-by-step actionable plans
+  - **📖 Explain** — Simple, clear explanations of concepts in plain language
+  - **🌐 Translate** — Translate to/from 10+ languages (Tamil, English, Tanglish, Hindi, etc.)
+  - **📝 Summarize** — Concise high-impact summaries
+  - **📑 Bullets** — Format raw notes into beautifully organized Markdown bullet points
+  - **💬 Answer** — Get a short, direct answer only (no conversational filler)
   - **⚖️ Diff** — Compare outputs from two models side-by-side with a diff view
-  - **✨ Expand** — Enhance text with richer vocabulary and detail
-  - **📋 Plan** — Break down objectives into step-by-step plans
-  - **📖 Explain** — Get simple, clear explanations of concepts
-  - **🌐 Translate** — Translate to/from 10+ languages
-  - **📝 Summarize** — Get concise bullet-point summaries
-  - **Details** — Get deeper analysis on a topic
+- **📥 Paste to App** — Automatically switch focus and paste output directly into your previous active app
+- **📌 Pin Window** — Keep the Quick Bar or Suggestion Bar pinned on-screen while working
+- **🔍 Font Zoom (A- / A+)** — Easily increase or decrease font size for readability
 - **🎙️ Voice** — Click to start recording, click again to transcribe
 - **🔊 Read Aloud** — Have the AI response spoken aloud
 - **🖼️ Image** — Generate an image from a text prompt (requires local Stable Diffusion)
 - **📋 Copy** — Copy the AI response to clipboard
+- **🔄 Retry** — Re-run the last prompt with 1 click
 - **✂️ Clear** — Clear the output area
 
 ### Nearby AI Suggestion Bar
