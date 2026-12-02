@@ -1,10 +1,10 @@
 {
   "ollama_url": "http://localhost:11434",
-  "default_model": "gemma4:e2b",
-  "fallback_model": "gemma4:e2b",
+  "default_model": "spark-x2.5-4b-abliterated-fit-quality-3.15gib-q6_k:latest",
+  "fallback_model": "qwen3.5:0.8b",
   "keep_alive": "2m",
   "theme": "system",
-  "ai_provider": "ollama",
+  "ai_provider": "lm_studio",
   "providers": {
     "ollama": {
       "enabled": true,
@@ -26,9 +26,13 @@
     "lm_studio": {
       "enabled": true,
       "endpoint": "http://localhost:1234/v1",
-      "models": [],
-      "default_model": "",
-      "fallback_model": ""
+      "models": [
+        "gemma4:e2b",
+        "qwen3.5:0.8b",
+        "spark-x2.5-4b-abliterated-fit-quality-3.15gib-q6_k:latest"
+      ],
+      "default_model": "spark-x2.5-4b-abliterated-fit-quality-3.15gib-q6_k:latest",
+      "fallback_model": "qwen3.5:0.8b"
     },
     "openai": {
       "enabled": true,
