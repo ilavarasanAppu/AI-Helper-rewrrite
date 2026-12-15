@@ -135,6 +135,7 @@ class OllamaService:
         self.keep_alive = keep_alive
         self._selected_model: Optional[str] = None
         self.provider = "ollama"
+        self.provider_type = "ollama"
         self.api_key = ""
         self._config = config or {}
         if self._config:
@@ -146,17 +147,28 @@ class OllamaService:
         self._config = config
         self.provider = config.get("ai_provider", "ollama").lower()
         providers = config.get("providers", {})
-        provider_cfg = providers.get(self.provider, {})
+        provider_cfg = providers.get(self.provider, {}) or {}
+
+        # Provider type determines API shape (ollama vs OpenAI-compatible v1)
+        self.provider_type = provider_cfg.get("type")
+        if not self.provider_type:
+            self.provider_type = "ollama" if self.provider == "ollama" else "openai-compatible"
 
         endpoint = provider_cfg.get("endpoint", "")
         if endpoint:
             self.base_url = endpoint.rstrip("/")
-        elif self.provider == "ollama":
+        elif self.provider_type == "ollama":
             self.base_url = config.get("ollama_url", "http://localhost:11434").rstrip("/")
-        elif self.provider == "lm_studio":
-            self.base_url = "http://localhost:1234/v1"
-        elif self.provider == "openai":
-            self.base_url = "https://api.openai.com/v1"
+        elif self.provider_type == "openai-compatible":
+            # fall back to legacy named endpoints
+            if self.provider == "lm_studio":
+                self.base_url = "http://localhost:1234/v1"
+            elif self.provider == "openai":
+                self.base_url = "https://api.openai.com/v1"
+            else:
+                self.base_url = "http://localhost:1234/v1"
+        else:
+            self.base_url = "http://localhost:11434"
 
         self.api_key = provider_cfg.get("api_key", "")
         def_model = provider_cfg.get("default_model") or config.get("default_model")
@@ -164,10 +176,17 @@ class OllamaService:
             self.default_model = def_model
             self._selected_model = def_model
 
+    def _models_url(self) -> str:
+        """OpenAI-compatible models list endpoint (respects an existing /v1 suffix)."""
+        base = self.base_url.rstrip("/")
+        if base.endswith("/v1"):
+            return f"{base}/models"
+        return f"{base}/v1/models"
+
     def get_available_models(self) -> List[str]:
         """Fetch list of installed models from active AI provider."""
         try:
-            if self.provider == "ollama":
+            if self.provider_type == "ollama":
                 req = urllib.request.Request(
                     f"{self.base_url}/api/tags",
                     headers={"Content-Type": "application/json"},
@@ -181,11 +200,11 @@ class OllamaService:
                     models = data.get("models", [])
                     return [m.get("name") for m in models if isinstance(m, dict) and m.get("name")]
 
-            elif self.provider in ("lm_studio", "openai"):
+            else:  # openai-compatible: lm_studio, openai, or custom multi-endpoint
                 headers = {"Content-Type": "application/json"}
                 if self.api_key:
                     headers["Authorization"] = f"Bearer {self.api_key}"
-                req = urllib.request.Request(f"{self.base_url}/models", headers=headers, method="GET")
+                req = urllib.request.Request(self._models_url(), headers=headers, method="GET")
                 with urllib.request.urlopen(req, timeout=4) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 return [m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
@@ -225,7 +244,7 @@ class OllamaService:
         temp = temperature if temperature is not None else 0.6
 
         # --- OpenAI or LM Studio API format ---
-        if self.provider in ("lm_studio", "openai") or "/v1" in self.base_url:
+        if self.provider_type == "openai-compatible" or self.provider in ("lm_studio", "openai") or "/v1" in self.base_url:
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})

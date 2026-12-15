@@ -29,7 +29,8 @@ from PySide6.QtCore import Qt, QThread, Signal, QTimer, QPoint, QUrl, QStringLis
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit,
     QPushButton, QLabel, QFrame, QScrollArea, QApplication, QMessageBox,
-    QComboBox, QCompleter, QDialog, QFormLayout, QMenu, QFileDialog, QSpinBox
+    QComboBox, QCompleter, QDialog, QFormLayout, QMenu, QFileDialog, QSpinBox,
+    QGroupBox, QListWidget, QCheckBox, QTabWidget
 )
 from PySide6.QtGui import (
     QFont, QColor, QPalette, QClipboard, QPixmap, QPainter, QCursor,
@@ -436,93 +437,82 @@ class HistoryLineEdit(QLineEdit):
 
 
 # ── Settings Dialog ────────────────────────────────────────────────────────
+# ---------------------------------------------------------------------------
+# SettingsDialog: AI Provider, Model, Theme, and Connection Test settings
+# ---------------------------------------------------------------------------
 class SettingsDialog(QDialog):
     """Configuration dialog for AI providers, models, endpoints, and themes."""
+
+    PROVIDER_TYPES = ["ollama", "openai-compatible", "google"]
 
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
         self.config = config
-        self.setWindowTitle("⚙ AI Helper Settings")
-        self.resize(540, 440)
+        self.setWindowTitle("⚙️ AI Helper Settings")
+        self.resize(700, 560)
         self._drag_active = False
         self._drag_start_pos = None
+        self._editing_provider = None  # name of provider currently being edited
 
         self.setStyleSheet("""
             QDialog { background-color: #1e1e24; color: #e4e4e7; font-family: 'Segoe UI', sans-serif; }
             QLabel { color: #a1a1aa; font-size: 11px; font-weight: bold; }
-            QLineEdit, QComboBox { background-color: #141418; color: #f4f4f5; border: 1px solid #3f3f4e; border-radius: 6px; padding: 5px 8px; font-size: 11px; }
+            QGroupBox { color: #818cf8; font-size: 12px; font-weight: bold; border: 1px solid #3f3f4e;
+                        border-radius: 8px; margin-top: 14px; padding-top: 10px; }
+            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }
+            QLineEdit, QComboBox, QListWidget { background-color: #141418; color: #f4f4f5;
+                border: 1px solid #3f3f4e; border-radius: 6px; padding: 5px 8px; font-size: 11px; }
             QLineEdit:focus, QComboBox:focus { border-color: #6366f1; }
-            QPushButton { background-color: #272730; color: #e4e4e7; border: 1px solid #3f3f4e; border-radius: 6px; padding: 6px 14px; font-weight: bold; font-size: 11px; }
+            QPushButton { background-color: #272730; color: #e4e4e7; border: 1px solid #3f3f4e;
+                border-radius: 6px; padding: 6px 14px; font-weight: bold; font-size: 11px; }
             QPushButton:hover { background-color: #3f3f4e; }
+            QPushButton#saveBtn { background-color: #4f46e5; color: #ffffff; border: none; }
+            QPushButton#saveBtn:hover { background-color: #6366f1; }
+            QTabWidget::pane { border: 1px solid #3f3f4e; background: #1e1e24; }
+            QTabBar::tab { background: #272730; color: #a1a1aa; padding: 8px 14px; border-top-left-radius: 6px;
+                           border-top-right-radius: 6px; margin-right: 4px; }
+            QTabBar::tab:selected { background: #1e1e24; color: #818cf8; border-bottom: 2px solid #818cf8; }
         """)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
-        header = QLabel("⚡ Application & AI Provider Configuration")
+        header = QLabel("⚙️ Application & AI Provider Configuration")
         header.setStyleSheet("color: #818cf8; font-size: 13px; font-weight: bold; margin-bottom: 4px;")
         layout.addWidget(header)
 
-        form = QFormLayout()
-        form.setSpacing(8)
+        tabs = QTabWidget()
 
-        self.theme_combo = QComboBox(self)
-        self.theme_combo.addItems(["system", "black", "white"])
-        self.theme_combo.setCurrentText(self.config.get("theme", "system"))
+        # Theme Tab
+        theme_tab = self._build_theme_tab()
+        tabs.addTab(theme_tab, "🎨 Theme")
 
-        self.provider_combo = QComboBox(self)
-        self.provider_combo.addItems(["ollama", "lm_studio", "openai"])
-        self.provider_combo.setCurrentText(self.config.get("ai_provider", "ollama"))
+        # AI Provider Tab (separate category for provider endpoint & api key)
+        provider_tab = self._build_provider_tab()
+        tabs.addTab(provider_tab, "🤖 AI Provider")
 
-        self.endpoint_input = QLineEdit(self)
-        self.api_key_input = QLineEdit(self)
-        self.api_key_input.setPlaceholderText("Bearer API Key (required for OpenAI)")
-        self.api_key_input.setEchoMode(QLineEdit.Password)
-        self.api_key_input.setVisible(False)
+        # History Tab
+        history_tab = self._build_history_tab()
+        tabs.addTab(history_tab, "📜 History")
 
-        self.default_model_combo = QComboBox(self)
-        self.fallback_model_combo = QComboBox(self)
-
-        form.addRow("UI Theme:", self.theme_combo)
-        form.addRow("AI Provider:", self.provider_combo)
-        form.addRow("API Endpoint:", self.endpoint_input)
-        form.addRow("API Key:", self.api_key_input)
-        form.addRow("Default Model:", self.default_model_combo)
-        form.addRow("Fallback Model:", self.fallback_model_combo)
-
-        layout.addLayout(form)
-
-        # Connection status row
-        test_row = QHBoxLayout()
-        self.test_btn = QPushButton("🧪 Test Connection", self)
-        self.test_btn.clicked.connect(self._test_connection)
-        self.test_status_label = QLabel("", self)
-        self.test_status_label.setStyleSheet("font-size: 11px;")
-        test_row.addWidget(self.test_btn)
-        test_row.addWidget(self.test_status_label, 1)
-        layout.addLayout(test_row)
-
-        layout.addStretch()
+        layout.addWidget(tabs)
 
         # Action button row
         btn_row = QHBoxLayout()
         cancel_btn = QPushButton("Cancel", self)
         cancel_btn.clicked.connect(self.reject)
-
         save_btn = QPushButton("Save & Apply", self)
-        save_btn.setStyleSheet("background-color: #4f46e5; color: #ffffff; border: none;")
+        save_btn.setObjectName("saveBtn")
         save_btn.clicked.connect(self.save)
-
         btn_row.addStretch()
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(save_btn)
         layout.addLayout(btn_row)
 
-        self.provider_combo.currentIndexChanged.connect(self._refresh_provider_state)
-        self._refresh_provider_state()
         self._load_saved_values()
 
+    # ---- drag events (move dialog) ----
     def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.LeftButton:
             self._drag_active = True
@@ -538,119 +528,365 @@ class SettingsDialog(QDialog):
         if event.button() == Qt.LeftButton:
             self._drag_active = False
             self._drag_start_pos = None
-        super().mouseReleaseEvent(event)
+        super().mouseReleaseEvent(event)    # ---- Theme Tab ----
+    def _build_theme_tab(self):
+        widget = QWidget()
+        layout = QFormLayout(widget)
+        layout.setSpacing(8)
+        self.theme_combo = QComboBox(self)
+        self.theme_combo.addItems(["system", "black", "white"])
+        self.theme_combo.setCurrentText(self.config.get("theme", "system"))
+        layout.addRow("UI Theme:", self.theme_combo)
+        layout.addRow(QLabel("Restart the application for theme changes to take effect."))
+        return widget
 
-    def _refresh_provider_state(self):
-        provider = self.provider_combo.currentText().lower()
-        endpoint = "http://localhost:11434"
-        if provider == "lm_studio":
-            endpoint = "http://localhost:1234/v1"
-        elif provider == "openai":
-            endpoint = "https://api.openai.com/v1"
+    # ---- AI Provider Tab (separate category) ----
+    def _build_provider_tab(self):
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setSpacing(12)
 
-        provider_cfg = self.config.get("providers", {}).get(provider, {})
-        saved_endpoint = provider_cfg.get("endpoint", "")
-        self.endpoint_input.setText(saved_endpoint or endpoint)
+        # --- Active provider selection ---
+        active_group = QGroupBox("Active AI Provider", self)
+        active_layout = QFormLayout(active_group)
+        active_layout.setSpacing(8)
+        self.active_provider_combo = QComboBox(self)
+        self.active_provider_combo.setEditable(False)
+        active_layout.addRow("Active provider:", self.active_provider_combo)
+        active_layout.addRow(QLabel("The provider the app uses for all AI actions."))
+        layout.addWidget(active_group)
 
-        self.api_key_input.setVisible(provider == "openai")
-        if provider == "openai":
-            self.api_key_input.setText(provider_cfg.get("api_key", ""))
+        # --- Provider profile editor (separate category) ---
+        prof_group = QGroupBox("Provider Profile", self)
+        prof_layout = QFormLayout(prof_group)
+        prof_layout.setSpacing(8)
 
-        self._load_provider_models(provider, self.endpoint_input.text())
+        self.provider_name_input = QLineEdit(self)
+        self.provider_name_input.setPlaceholderText("e.g. Ollama Local, My OpenAI Compatible")
+        prof_layout.addRow("Provider name:", self.provider_name_input)
 
+        self.provider_type_combo = QComboBox(self)
+        self.provider_type_combo.addItems(self.PROVIDER_TYPES)
+        prof_layout.addRow("Provider type:", self.provider_type_combo)
+
+        self.endpoint_input = QLineEdit(self)
+        self.endpoint_input.setPlaceholderText("http://localhost:11434 or http://localhost:1234/v1 (not needed for Google)")
+        prof_layout.addRow("API endpoint:", self.endpoint_input)
+
+        self.api_key_input = QLineEdit(self)
+        self.api_key_input.setPlaceholderText("API Key (required for OpenAI-compatible and Google)")
+        self.api_key_input.setEchoMode(QLineEdit.Password)
+        self.api_key_input.setVisible(False)
+        prof_layout.addRow("API key:", self.api_key_input)
+
+        self.default_model_combo = QComboBox(self)
+        self.default_model_combo.setEditable(True)
+        prof_layout.addRow("Default model:", self.default_model_combo)
+
+        self.fallback_model_combo = QComboBox(self)
+        self.fallback_model_combo.setEditable(True)
+        prof_layout.addRow("Fallback model:", self.fallback_model_combo)
+
+        # action buttons for profile
+        btn_row = QHBoxLayout()
+        self.load_models_btn = QPushButton("⬇ Load models from /v1/models", self)
+        self.load_models_btn.clicked.connect(self._load_provider_models)
+        self.save_profile_btn = QPushButton("💾 Save Profile", self)
+        self.save_profile_btn.clicked.connect(self._save_profile)
+        self.del_profile_btn = QPushButton("🗑 Delete Profile", self)
+        self.del_profile_btn.clicked.connect(self._delete_profile)
+        self.clear_btn = QPushButton("Clear", self)
+        self.clear_btn.clicked.connect(self._clear_profile_editor)
+        for b in (self.load_models_btn, self.save_profile_btn, self.del_profile_btn, self.clear_btn):
+            btn_row.addWidget(b)
+        btn_row.addStretch()
+        prof_layout.addRow(btn_row)
+
+        layout.addWidget(prof_group)
+
+        # --- Saved providers list ---
+        list_group = QGroupBox("Saved Providers", self)
+        list_layout = QVBoxLayout(list_group)
+        self.provider_list = QListWidget(self)
+        self.provider_list.currentItemChanged.connect(self._on_select_provider)
+        self.provider_list.setMinimumHeight(120)
+        list_layout.addWidget(self.provider_list)
+        list_layout.addWidget(QLabel("Select a provider to edit its profile. Multiple OpenAI-compatible endpoints are supported."))
+        layout.addWidget(list_group)
+
+        # connections
+        self.provider_type_combo.currentTextChanged.connect(self._on_provider_type_changed)
+        self.active_provider_combo.currentTextChanged.connect(self._on_active_provider_changed)
+
+        return widget    # ---- History Tab ----
+    def _build_history_tab(self):
+        widget = QWidget()
+        layout = QFormLayout(widget)
+        layout.setSpacing(8)
+        self.history_success_only = QCheckBox("Store successful responses only", self)
+        layout.addRow(self.history_success_only)
+        self.history_initiated = QCheckBox("Store all initiated requests", self)
+        layout.addRow(self.history_initiated)
+        layout.addRow(QLabel("When enabled, all requests are captured in history, not just successful ones."))
+        return widget
+
+    # ---- saved values ----
     def _load_saved_values(self):
-        provider = self.provider_combo.currentText().lower()
-        providers = self.config.get("providers", {})
-        provider_cfg = providers.get(provider, {})
-        saved_models = provider_cfg.get("models", [])
-        if saved_models:
-            self._populate_model_lists(
-                saved_models,
-                provider_cfg.get("default_model", ""),
-                provider_cfg.get("fallback_model", "")
-            )
+        self.theme_combo.setCurrentText(self.config.get("theme", "system"))
+        self._refresh_provider_list()
+        self.history_success_only.setChecked(not self.config.get("history_store_success_only", False))
+        self.history_initiated.setChecked(self.config.get("history_store_initiated", True))
 
-    def _populate_model_lists(self, models: List[str], default_model: str = "", fallback_model: str = ""):
+    # ---- provider helpers ----
+    def _provider_names(self):
+        return list(self.config.get("providers", {}).keys())
+
+    def _infer_type(self, name: str) -> str:
+        cfg = self.config.get("providers", {}).get(name, {}) or {}
+        if cfg.get("type"):
+            return cfg["type"]
+        return "ollama" if name.lower() == "ollama" else "openai-compatible"
+
+    def _refresh_provider_list(self):
+        self.active_provider_combo.blockSignals(True)
+        self.provider_list.blockSignals(True)
+        try:
+            names = self._provider_names()
+            self.active_provider_combo.clear()
+            self.active_provider_combo.addItems(names)
+            self.provider_list.clear()
+            for name in names:
+                cfg = self.config.get("providers", {}).get(name, {}) or {}
+                endpoint = cfg.get("endpoint", "")
+                ptype = cfg.get("type", self._infer_type(name))
+                self.provider_list.addItem(f"{name}  ({ptype})  —  {endpoint}")
+        finally:
+            self.active_provider_combo.blockSignals(False)
+            self.provider_list.blockSignals(False)
+
+        names = self._provider_names()
+        current = self.config.get("ai_provider", "")
+        if current and current in names:
+            self.active_provider_combo.setCurrentText(current)
+        elif names:
+            self.active_provider_combo.setCurrentText(names[0])
+        if names:
+            self._on_active_provider_changed(self.active_provider_combo.currentText())
+
+    def _on_active_provider_changed(self, name: str):
+        if not name or self._editing_provider is not None:
+            return
+        self._load_provider_into_editor(name)
+
+    def _on_select_provider(self, current, previous):
+        if current is None:
+            return
+        text = current.text()
+        name = text.split("  (")[0].strip()
+        if not name:
+            return
+        self._editing_provider = name
+        self.active_provider_combo.blockSignals(True)
+        self.active_provider_combo.setCurrentText(name)
+        self.active_provider_combo.blockSignals(False)
+        self._load_provider_into_editor(name)
+
+    def _load_provider_into_editor(self, name: str):
+        cfg = self.config.get("providers", {}).get(name, {}) or {}
+        self.provider_name_input.setText(name)
+        self.provider_type_combo.setCurrentText(cfg.get("type", self._infer_type(name)))
+        self.endpoint_input.setText(cfg.get("endpoint", ""))
+        self.api_key_input.setText(cfg.get("api_key", ""))
+        self.default_model_combo.blockSignals(True)
+        self.fallback_model_combo.blockSignals(True)
+        try:
+            self.default_model_combo.clear()
+            self.fallback_model_combo.clear()
+            models = cfg.get("models", [])
+            for m in models:
+                if m:
+                    self.default_model_combo.addItem(m)
+                    self.fallback_model_combo.addItem(m)
+            if not models:
+                self.default_model_combo.addItem("")
+                self.fallback_model_combo.addItem("")
+            self.default_model_combo.setCurrentText(cfg.get("default_model", ""))
+            self.fallback_model_combo.setCurrentText(cfg.get("fallback_model", ""))
+        finally:
+            self.default_model_combo.blockSignals(False)
+            self.fallback_model_combo.blockSignals(False)
+        self._on_provider_type_changed(self.provider_type_combo.currentText())
+
+    def _clear_profile_editor(self):
+        self._editing_provider = None
+        self.provider_list.clearSelection()
+        self.provider_name_input.clear()
+        self.provider_type_combo.setCurrentText("openai-compatible")
+        self.endpoint_input.clear()
+        self.api_key_input.clear()
         self.default_model_combo.clear()
         self.fallback_model_combo.clear()
-        if not models:
-            models = ["gemma4:e2b", "qwen3.5:0.8b", "spark-x2.5-4b-abliterated-fit-quality-3.15gib-q6_k:latest"]
-        for name in models:
-            self.default_model_combo.addItem(name)
-            self.fallback_model_combo.addItem(name)
+        self.api_key_input.setVisible(True)
 
-        if default_model:
-            idx = self.default_model_combo.findText(default_model)
-            if idx >= 0:
-                self.default_model_combo.setCurrentIndex(idx)
-        if fallback_model:
-            idx = self.fallback_model_combo.findText(fallback_model)
-            if idx >= 0:
-                self.fallback_model_combo.setCurrentIndex(idx)
+    def _on_provider_type_changed(self, ptype: str):
+        self.api_key_input.setVisible(ptype in ("openai-compatible", "google"))
+        self.endpoint_input.setVisible(ptype != "google")
+        if ptype == "google":
+            self.endpoint_input.setText("https://generativelanguage.googleapis.com/v1beta")
+        elif ptype == "ollama":
+            self.endpoint_input.setText("http://localhost:11434")
 
-    def _load_provider_models(self, provider: str, endpoint: str):
-        models = []
-        try:
-            if provider == "ollama":
-                req = urllib.request.Request(f"{endpoint}/api/tags", method="GET")
-                with urllib.request.urlopen(req, timeout=3) as r:
-                    data = json.loads(r.read().decode("utf-8"))
-                if isinstance(data, dict):
-                    data = data.get("models", [])
-                models = [m.get("name") for m in data if isinstance(m, dict) and m.get("name")]
-            elif provider in ("lm_studio", "openai"):
-                headers = {"Content-Type": "application/json"}
-                key = self.api_key_input.text().strip()
-                if key:
-                    headers["Authorization"] = f"Bearer {key}"
-                req = urllib.request.Request(f"{endpoint}/models", headers=headers, method="GET")
-                with urllib.request.urlopen(req, timeout=4) as r:
-                    data = json.loads(r.read().decode("utf-8"))
-                models = [m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
-        except Exception:
-            models = []
+    def _models_url(self, endpoint: str) -> str:
+        base = endpoint.rstrip("/")
+        if base.endswith("/v1"):
+            return f"{base}/models"
+        return f"{base}/v1/models"
 
-        provider_cfg = self.config.get("providers", {}).get(provider, {})
-        def_m = provider_cfg.get("default_model", "") or self.config.get("default_model", "")
-        fall_m = provider_cfg.get("fallback_model", "") or self.config.get("fallback_model", "")
-        self._populate_model_lists(models, def_m, fall_m)
+    def _load_provider_models(self):
+        """Load model list from the provider endpoint.
 
-    def _test_connection(self):
-        provider = self.provider_combo.currentText().lower()
+        Ollama -> /api/tags
+        OpenAI-compatible -> /v1/models
+        Google -> v1beta/models?key=<api_key>
+        """
+        ptype = self.provider_type_combo.currentText()
         endpoint = self.endpoint_input.text().strip()
-        self.test_status_label.setText("Testing connection...")
-        self.test_status_label.setStyleSheet("color: #fbbf24;")
+        key = self.api_key_input.text().strip()
+
+        if ptype == "google":
+            if not key:
+                QMessageBox.warning(self, "Error", "Please enter a Google API key")
+                return
+            url = f"{endpoint.rstrip('/')}/models?key={key}"
+            headers = {}
+        elif ptype == "ollama":
+            if not endpoint:
+                QMessageBox.warning(self, "Error", "Please enter an API endpoint URL")
+                return
+            url = f"{endpoint.rstrip('/')}/api/tags"
+            headers = {}
+        else:
+            if not endpoint:
+                QMessageBox.warning(self, "Error", "Please enter an API endpoint URL")
+                return
+            url = self._models_url(endpoint)
+            headers = {"Content-Type": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+
+        self.load_models_btn.setText("\u23f3 Loading...")
+        self.load_models_btn.setEnabled(False)
         QApplication.processEvents()
-
-        t0 = time.time()
         try:
-            if provider == "ollama":
-                url = f"{endpoint}/api/tags"
-                req = urllib.request.Request(url, method="GET")
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=6) as r:
+                data = json.loads(r.read().decode("utf-8"))
+
+            models = []
+            if ptype == "ollama":
+                if isinstance(data, list):
+                    models = [m.get("name") for m in data if isinstance(m, dict) and m.get("name")]
+                elif isinstance(data, dict):
+                    models = [m.get("name") for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+            elif ptype == "google":
+                for m in data.get("models", []):
+                    name = m.get("name", "") if isinstance(m, dict) else ""
+                    if name:
+                        models.append(name[len("models/"):] if name.startswith("models/") else name)
             else:
-                url = f"{endpoint}/models"
-                headers = {"Content-Type": "application/json"}
-                key = self.api_key_input.text().strip()
-                if key:
-                    headers["Authorization"] = f"Bearer {key}"
-                req = urllib.request.Request(url, headers=headers, method="GET")
+                models = [m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
 
-            with urllib.request.urlopen(req, timeout=3.5) as resp:
-                elapsed_ms = int((time.time() - t0) * 1000)
-                if resp.status in (200, 201):
-                    self.test_status_label.setText(f"✓ Connected to {provider.upper()} ({elapsed_ms}ms)")
-                    self.test_status_label.setStyleSheet("color: #34d399; font-weight: bold;")
-                    self._load_provider_models(provider, endpoint)
-                    return
+            self.default_model_combo.blockSignals(True)
+            self.fallback_model_combo.blockSignals(True)
+            self.default_model_combo.clear()
+            self.fallback_model_combo.clear()
+            for m in models:
+                self.default_model_combo.addItem(m)
+                self.fallback_model_combo.addItem(m)
+            if not models:
+                QMessageBox.information(self, "Models", "No models returned from the endpoint.")
+            self.default_model_combo.blockSignals(False)
+            self.fallback_model_combo.blockSignals(False)
+            self.load_models_btn.setText("\u2713 Models Loaded")
         except Exception as e:
-            self.test_status_label.setText(f"✗ Failed: {str(e)[:45]}")
-            self.test_status_label.setStyleSheet("color: #f87171;")
+            self.load_models_btn.setText("\u2b07 Load models from /v1/models")
+            self.load_models_btn.setEnabled(True)
+            QMessageBox.warning(self, "Error", f"Failed to load models: {e}")
 
-    def save(self):
-        provider = self.provider_combo.currentText().lower()
+    def _profile_from_editor(self) -> dict:
+        name = self.provider_name_input.text().strip()
+        ptype = self.provider_type_combo.currentText()
         endpoint = self.endpoint_input.text().strip()
         default_model = self.default_model_combo.currentText().strip()
         fallback_model = self.fallback_model_combo.currentText().strip()
+        models = [self.default_model_combo.itemText(i).strip()
+                  for i in range(self.default_model_combo.count())
+                  if self.default_model_combo.itemText(i).strip()]
+        provider_cfg = {
+            "type": ptype,
+            "enabled": True,
+            "endpoint": endpoint,
+            "models": models,
+            "default_model": default_model,
+            "fallback_model": fallback_model,
+        }
+        if ptype in ("openai-compatible", "google"):
+            provider_cfg["api_key"] = self.api_key_input.text().strip()
+        else:
+            provider_cfg["api_key"] = ""
+        return name, provider_cfg
+
+    def _save_profile(self):
+        name, provider_cfg = self._profile_from_editor()
+        if not name:
+            QMessageBox.warning(self, "Error", "Please enter a provider name")
+            return
+        if provider_cfg["type"] != "google" and not provider_cfg["endpoint"]:
+            QMessageBox.warning(self, "Error", "Please enter an API endpoint URL")
+            return
+
+        self.config.setdefault("providers", {})
+        self.config["providers"][name] = provider_cfg
+        self._refresh_provider_list()
+        self.provider_name_input.setText(name)
+        self._editing_provider = name
+        QMessageBox.information(self, "Saved", f"Provider profile '{name}' saved.")
+
+    def _delete_profile(self):
+        name = self.provider_name_input.text().strip() or self.active_provider_combo.currentText()
+        if not name:
+            return
+        providers = self.config.get("providers", {})
+        if name not in providers:
+            QMessageBox.warning(self, "Error", f"Provider profile '{name}' not found")
+            return
+        if len(providers) <= 1:
+            QMessageBox.warning(self, "Error", "Cannot delete the last provider profile")
+            return
+        reply = QMessageBox.question(self, "Delete Profile",
+                                     f"Delete provider profile '{name}'?",
+                                     QMessageBox.Yes | QMessageBox.No)
+        if reply != QMessageBox.Yes:
+            return
+        providers.pop(name, None)
+        if self.config.get("ai_provider") == name:
+            remaining = list(providers.keys())
+            self.config["ai_provider"] = remaining[0] if remaining else "ollama"
+        self._refresh_provider_list()
+        self._clear_profile_editor()
+
+    def save(self):
+        provider = self.active_provider_combo.currentText().strip()
+        if not provider:
+            provider = "ollama"
+        default_model = self.default_model_combo.currentText().strip()
+        fallback_model = self.fallback_model_combo.currentText().strip()
+
+        # Persist the currently edited profile as well (Save & Apply also saves it)
+        edit_name, edit_cfg = self._profile_from_editor()
+        if edit_name and edit_cfg["endpoint"]:
+            self.config.setdefault("providers", {})
+            self.config["providers"][edit_name] = edit_cfg
 
         self.config["theme"] = self.theme_combo.currentText()
         self.config["ai_provider"] = provider
@@ -660,16 +896,6 @@ class SettingsDialog(QDialog):
             self.config["fallback_model"] = fallback_model
 
         self.config.setdefault("providers", {})
-        models = [self.default_model_combo.itemText(i) for i in range(self.default_model_combo.count())]
-        self.config["providers"][provider] = {
-            "enabled": True,
-            "endpoint": endpoint,
-            "models": models,
-            "default_model": default_model,
-            "fallback_model": fallback_model,
-        }
-        if provider == "openai":
-            self.config["providers"][provider]["api_key"] = self.api_key_input.text().strip()
 
         try:
             cfg_path = os.path.join(os.path.dirname(__file__), "config.json")
@@ -680,8 +906,6 @@ class SettingsDialog(QDialog):
 
         self.accept()
 
-
-# ── Quick Help Dialog ──────────────────────────────────────────────────────
 class QuickHelpDialog(QDialog):
     """Reference guide for keyboard shortcuts, commands, and smart features."""
 
