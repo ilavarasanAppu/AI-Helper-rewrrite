@@ -331,40 +331,51 @@ class OllamaService:
         return "".join(chunks).strip()
 
     def get_action_prompt(self, action_type: str, text: str, target_lang: str = "Tamil") -> Tuple[str, str]:
-        """Return (system_prompt, user_text) for the given action."""
+        """Return (system_prompt, user_text) for the given action.
+
+        A user-customized system prompt (Settings -> System Prompts) takes
+        precedence over the built-in default for that action.
+        """
+        custom_prompts = self._config.get("action_system_prompts", {}) or {}
+
+        def _custom(key):
+            val = custom_prompts.get(key)
+            if isinstance(val, str) and val.strip():
+                return val
+            return None
+
+        # Map action aliases to their base system-prompt key.
+        base_key = "rewrite" if action_type in ("rewrite_short", "rewrite_long") else action_type
+
         if action_type == "translate":
-            sys_prompt = (
-                f"Translate the following text accurately into natural {target_lang}. "
-                "Preserve nuance and tone. Return only the translation. Do not output thinking tags or reasoning steps."
-            )
+            sys_prompt = _custom(base_key)
+            if sys_prompt is None:
+                sys_prompt = (
+                    f"Translate the following text accurately into natural {target_lang}. "
+                    "Preserve nuance and tone. Return only the translation. Do not output thinking tags or reasoning steps."
+                )
         elif action_type in ("expand", "enhance"):
-            sys_prompt = (
-                "Enhance and expand the following text with richer vocabulary, better structure, and more detail. "
-                "Preserve the core idea but make it professional and compelling. Return only the expanded text. Do not output thinking tags or reasoning steps."
-            )
+            sys_prompt = _custom(base_key)
+            if sys_prompt is None:
+                sys_prompt = (
+                    "Enhance and expand the following text with richer vocabulary, better structure, and more detail. "
+                    "Preserve the core idea but make it professional and compelling. Return only the expanded text. "
+                    "Do not output thinking tags or reasoning steps."
+                )
         elif action_type in ("rewrite_short", "rewrite_long"):
-            sys_prompt = self._ACTIONS.get("rewrite", "")
+            sys_prompt = _custom(base_key)
+            if sys_prompt is None:
+                sys_prompt = self._ACTIONS.get("rewrite", "")
             if action_type == "rewrite_long":
                 sys_prompt += "\nWrite a full, comprehensive rewrite that preserves all original detail."
             text = f"<<<DRAFT_START>>>{text}<<<DRAFT_END>>>"
             return sys_prompt, text
-        elif action_type == "feather":
-            sys_prompt = self._ACTIONS.get("feather", "")
-            return sys_prompt, text
-        elif action_type == "grammar":
-            sys_prompt = self._ACTIONS.get("grammar", "")
-            return sys_prompt, text
-        elif action_type == "professional":
-            sys_prompt = self._ACTIONS.get("professional", "")
-            return sys_prompt, text
-        elif action_type == "bullet_points":
-            sys_prompt = self._ACTIONS.get("bullet_points", "")
-            return sys_prompt, text
-        elif action_type == "code_fix":
-            sys_prompt = self._ACTIONS.get("code_fix", "")
-            return sys_prompt, text
         else:
-            sys_prompt = self._ACTIONS.get(action_type, "You are a helpful and concise Windows desktop assistant.")
+            sys_prompt = _custom(base_key)
+            if sys_prompt is None:
+                sys_prompt = self._ACTIONS.get(
+                    action_type, "You are a helpful and concise Windows desktop assistant."
+                )
         return sys_prompt, text
 
     def get_model_name(self) -> str:

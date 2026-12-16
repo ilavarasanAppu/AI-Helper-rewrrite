@@ -4,7 +4,7 @@
   "fallback_model": "gemma4:e2b",
   "keep_alive": "2m",
   "theme": "system",
-  "ai_provider": "ollama",
+  "ai_provider": "openai",
   "providers": {
     "ollama": {
       "enabled": true,
@@ -29,12 +29,13 @@
       "fallback_model": "qwen3.5:0.8b"
     },
     "openai": {
+      "type": "openai-compatible",
       "enabled": true,
       "endpoint": "https://api.openai.com/v1",
-      "api_key": "",
       "models": [],
       "default_model": "",
-      "fallback_model": ""
+      "fallback_model": "",
+      "api_key": ""
     }
   },
   "hotkeys": {

@@ -27,10 +27,10 @@ from typing import Optional, List, Tuple
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QPoint, QUrl, QStringListModel, QMimeData
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QPlainTextEdit, QLineEdit,
     QPushButton, QLabel, QFrame, QScrollArea, QApplication, QMessageBox,
     QComboBox, QCompleter, QDialog, QFormLayout, QMenu, QFileDialog, QSpinBox,
-    QGroupBox, QListWidget, QCheckBox, QTabWidget
+    QGroupBox, QListWidget, QListWidgetItem, QCheckBox, QTabWidget
 )
 from PySide6.QtGui import (
     QFont, QColor, QPalette, QClipboard, QPixmap, QPainter, QCursor,
@@ -38,6 +38,7 @@ from PySide6.QtGui import (
 )
 
 from skills import SkillManager
+from ollama_service import OllamaService
 
 
 # ── Windows API helper for restoring target window & pasting ──────────────
@@ -496,6 +497,10 @@ class SettingsDialog(QDialog):
         history_tab = self._build_history_tab()
         tabs.addTab(history_tab, "📜 History")
 
+        # System Prompts Tab (per-button/customizable system prompt)
+        system_prompts_tab = self._build_system_prompts_tab()
+        tabs.addTab(system_prompts_tab, "📝 System Prompts")
+
         layout.addWidget(tabs)
 
         # Action button row
@@ -630,6 +635,110 @@ class SettingsDialog(QDialog):
         layout.addRow(QLabel("When enabled, all requests are captured in history, not just successful ones."))
         return widget
 
+    # ---- System Prompts Tab ----
+    def _build_system_prompts_tab(self):
+        widget = QWidget()
+        outer = QVBoxLayout(widget)
+        outer.setSpacing(10)
+        outer.setContentsMargins(0, 0, 0, 0)
+        info = QLabel("Select an action to edit its system prompt. Defaults apply unless overridden.")
+        info.setWordWrap(True)
+        info.setStyleSheet("color: #a1a1aa; font-size: 11px; margin-bottom: 4px;")
+        outer.addWidget(info)
+        split = QHBoxLayout()
+        split.setSpacing(10)
+        split.setContentsMargins(0, 0, 0, 0)
+        left = QWidget()
+        left.setFixedWidth(230)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(6)
+        ll.addWidget(QLabel("Actions"))
+        self.action_list = QListWidget(left)
+        self.action_list.setFocusPolicy(Qt.NoFocus)
+        self.action_list.setStyleSheet("QListWidget{background:#141418;border:none;outline:none;}QListWidget::item{background:transparent;color:#cbd5e1;padding:9px 12px;border-bottom:1px solid #1f1f2a;font-size:11.5px;}QListWidget::item:selected{background:#3f3f4e;color:#fff;border-left:3px solid #818cf8;}QListWidget::item:hover{background:#272730;}")
+        ll.addWidget(self.action_list, 1)
+        split.addWidget(left)
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(8)
+        self.prompt_title = QLabel("Select an action")
+        self.prompt_title.setStyleSheet("color:#818cf8;font-size:12px;font-weight:bold;")
+        rl.addWidget(self.prompt_title)
+        self.prompt_edit = QPlainTextEdit()
+        self.prompt_edit.setPlaceholderText("System prompt…")
+        self.prompt_edit.setStyleSheet("QPlainTextEdit{background:#0f0f14;color:#f4f4f5;border:1px solid #3f3f4e;border-radius:6px;padding:12px 14px;font-size:12px;line-height:1.5;}QPlainTextEdit:focus{border-color:#6366f1;}")
+        self.prompt_edit.textChanged.connect(self._on_prompt_edited)
+        rl.addWidget(self.prompt_edit, 1)
+        reset_btn = QPushButton("Reset Default")
+        reset_btn.setFixedSize(115, 32)
+        reset_btn.setStyleSheet("QPushButton{background:#272730;color:#e4e4e7;border:1px solid #3f3f4e;border-radius:5px;font-size:11px;font-weight:600;}QPushButton:hover{background:#3f3f4e;}")
+        reset_btn.clicked.connect(self._reset_system_prompt)
+        rl.addWidget(reset_btn, alignment=Qt.AlignLeft)
+        split.addWidget(right, 1)
+        outer.addLayout(split, 1)
+        br = QHBoxLayout()
+        reset_all_btn = QPushButton("Reset All to Defaults")
+        reset_all_btn.setFixedSize(150, 32)
+        reset_all_btn.setStyleSheet("QPushButton{background:#272730;color:#e4e4e7;border:1px solid #3f3f4e;border-radius:5px;font-size:11px;font-weight:600;}QPushButton:hover{background:#3f3f4e;}")
+        reset_all_btn.clicked.connect(self._reset_all_system_prompts)
+        br.addWidget(reset_all_btn)
+        br.addStretch()
+        outer.addLayout(br)
+        self.prompt_texts = {}
+        self.prompt_defaults = {}
+        self.current_action = None
+        ask_default = "You are a helpful desktop assistant. Answer clearly and concisely. Do not output thinking tags or reasoning steps."
+        action_rows = [("rewrite_short","Rewrite"),("rewrite_long","Rewrite (Long)"),("feather","Feather"),("grammar","Grammar"),("improve","Improve"),("professional","Professional"),("plan","Plan"),("explain","Explain"),("translate","Translate"),("summarize","Summary"),("bullet_points","Bullets"),("code_fix","Code Fix"),("details","Details"),("answer_mode","Answer"),("nearby_suggestion","Nearby Suggestion"),("writing_assist","Writing Assist"),("compare_diff","Diff"),("expand","Expand"),("enhance","Enhance"),("ask","Ask AI")]
+        for action, label in action_rows:
+            if action in ("rewrite_short","rewrite_long"):
+                dp = OllamaService._ACTIONS.get("rewrite","")
+                if action == "rewrite_long":
+                    dp += "\nWrite a full, comprehensive rewrite that preserves all original detail."
+            elif action == "ask":
+                dp = ask_default
+            else:
+                dp = OllamaService._ACTIONS.get(action, ask_default)
+            self.prompt_defaults[action] = dp
+            sp = self.config.get("action_system_prompts",{}).get(action)
+            self.prompt_texts[action] = sp if (isinstance(sp,str) and sp.strip()) else dp
+            it = QListWidgetItem(label)
+            it.setData(Qt.UserRole, action)
+            self.action_list.addItem(it)
+        self.action_list.currentItemChanged.connect(self._on_action_selected)
+        if self.action_list.count() > 0:
+            self.action_list.setCurrentRow(0)
+        return widget
+
+    def _on_action_selected(self, current, previous):
+        if previous is not None:
+            self.prompt_texts[previous.data(Qt.UserRole)] = self.prompt_edit.toPlainText()
+        if current is None:
+            return
+        self.current_action = current.data(Qt.UserRole)
+        self.prompt_title.setText(current.text())
+        self.prompt_edit.blockSignals(True)
+        self.prompt_edit.setPlainText(self.prompt_texts.get(self.current_action, self.prompt_defaults.get(self.current_action,"")))
+        self.prompt_edit.blockSignals(False)
+
+    def _on_prompt_edited(self):
+        if self.current_action is None:
+            return
+        self.prompt_texts[self.current_action] = self.prompt_edit.toPlainText()
+
+    def _reset_system_prompt(self):
+        if self.current_action is None:
+            return
+        d = self.prompt_defaults.get(self.current_action,"")
+        self.prompt_edit.setPlainText(d)
+        self.prompt_texts[self.current_action] = d
+
+    def _reset_all_system_prompts(self):
+        for a in self.prompt_defaults:
+            self.prompt_texts[a] = self.prompt_defaults[a]
+        if self.current_action is not None:
+            self.prompt_edit.setPlainText(self.prompt_defaults.get(self.current_action,""))
     # ---- saved values ----
     def _load_saved_values(self):
         self.theme_combo.setCurrentText(self.config.get("theme", "system"))
@@ -894,6 +1003,15 @@ class SettingsDialog(QDialog):
             self.config["default_model"] = default_model
         if fallback_model:
             self.config["fallback_model"] = fallback_model
+
+        # Persist per-action custom system prompts (only non-default overrides)
+        action_prompts = {}
+        for action, t in self.prompt_texts.items():
+            v = t.strip()
+            d = self.prompt_defaults.get(action, "")
+            if v and v != d.strip():
+                action_prompts[action] = t
+        self.config["action_system_prompts"] = action_prompts
 
         self.config.setdefault("providers", {})
 
@@ -1584,7 +1702,7 @@ class NearbySuggestionPopup(QWidget):
         self._last_action = "ask"
         self._last_prompt = f"{self.selected_text} -> {prompt}"
         combined_prompt = f"Context text:\n{self.selected_text}\n\nQuestion/Instruction: {prompt}"
-        sys_prompt = "You are a helpful desktop assistant. Answer clearly and concisely. Do not output <think> tags."
+        sys_prompt, _ = self.ollama.get_action_prompt("ask", combined_prompt)
         self._execute_streaming_action(combined_prompt, sys_prompt, "ask")
 
     def run_ai_action(self, action: str):
@@ -1718,8 +1836,7 @@ class NearbySuggestionPopup(QWidget):
     def _generate_suggestion(self):
         self._last_action = "nearby_suggestion"
         self._last_prompt = self.selected_text
-        sys_prompt = self.ollama._ACTIONS.get("nearby_suggestion", "Provide a concise suggestion.")
-        prompt = self.selected_text
+        sys_prompt, prompt = self.ollama.get_action_prompt("nearby_suggestion", self.selected_text)
         model = self.ollama.get_model_for_action("nearby_suggestion")
         temp = self.ollama._get_temperature_for_prompt(sys_prompt)
 
