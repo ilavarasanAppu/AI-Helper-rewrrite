@@ -48,6 +48,8 @@ from ollama_service import OllamaService
 from audio_service import AudioService
 from image_service import ImageService
 from gui_overlay import AIHelperWindow, NearbySuggestionPopup, HistoryManager
+from kb import KnowledgeBase
+from kb_window import KnowledgeBaseWindow, EntityDetailsPopup
 
 REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "Win AI Helper"
@@ -187,7 +189,7 @@ def get_selected_text() -> str:
 
 
 # ── Tray menu builder ─────────────────────────────────────────
-def build_tray_menu(window, nearby_popup, config):
+def build_tray_menu(window, nearby_popup, config, kb_window=None):
     tray = QSystemTrayIcon(create_tray_icon(), QApplication.instance())
     tray.setToolTip("⚡ Win AI Helper — Press Ctrl+Alt+G to open")
 
@@ -213,6 +215,12 @@ def build_tray_menu(window, nearby_popup, config):
             window.process_clipboard_selection(text)
     process_action.triggered.connect(on_process_clipboard)
     menu.addAction(process_action)
+
+    # --- Knowledge Base ---
+    if kb_window is not None:
+        kb_action = QAction("📚  Knowledge Base", window)
+        kb_action.triggered.connect(kb_window.open_window)
+        menu.addAction(kb_action)
 
     # --- Voice Mode ---
     voice_action = QAction("🎙  Voice Mode (Ctrl+Alt+V)", window)
@@ -445,6 +453,16 @@ def main():
     window = AIHelperWindow(ollama_svc, audio_svc, image_svc, config, history_manager=history_mgr)
     nearby_popup = NearbySuggestionPopup(ollama_svc, history_manager=history_mgr)
 
+    # Knowledge base (local RAG): manager window + selection details popup
+    kb_store = KnowledgeBase(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge.db"),
+        ollama_url=config.get("ollama_url", "http://localhost:11434"),
+        llm=ollama_svc,
+        config=config,
+    )
+    kb_window = KnowledgeBaseWindow(kb_store, ollama_svc)
+    kb_popup = EntityDetailsPopup(kb_store, kb_window)
+
     # Connect thread-safe hotkey bridge signals
     bridge = HotkeyBridge()
     def _on_quick_bar():
@@ -471,6 +489,8 @@ def main():
             return
         last_trigger["text"] = text
         last_trigger["time"] = now
+        if kb_popup.try_show(text, x, y):
+            return
         nearby_popup.show_near_position(text, x, y, trigger_type="selection")
 
     def _on_text_copied(text, x, y):
@@ -479,6 +499,8 @@ def main():
             return
         last_trigger["text"] = text
         last_trigger["time"] = now
+        if kb_popup.try_show(text, x, y):
+            return
         nearby_popup.show_near_position(text, x, y, trigger_type="copy")
 
     def _on_expand_to_main(action, text):
@@ -499,7 +521,7 @@ def main():
     )
 
     # Build tray icon and menu
-    build_tray_menu(window, nearby_popup, config)
+    build_tray_menu(window, nearby_popup, config, kb_window=kb_window)
 
     # Start global hotkey listener thread
     listener_thread = threading.Thread(
