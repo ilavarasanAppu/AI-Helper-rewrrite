@@ -456,9 +456,13 @@ def main():
     window = AIHelperWindow(ollama_svc, audio_svc, image_svc, config, history_manager=history_mgr)
     nearby_popup = NearbySuggestionPopup(ollama_svc, history_manager=history_mgr)
 
-    # Knowledge base (local RAG): manager window + selection details popup
+    # Knowledge base (local private RAG): DB stored in isolated credentials/rag/ folder
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    kb_db_dir = os.path.join(base_dir, "credentials", "rag")
+    os.makedirs(kb_db_dir, exist_ok=True)
+    kb_db_path = os.path.join(kb_db_dir, "knowledge.db")
     kb_store = KnowledgeBase(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "knowledge.db"),
+        kb_db_path,
         ollama_url=config.get("ollama_url", "http://localhost:11434"),
         llm=ollama_svc,
         config=config,

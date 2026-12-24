@@ -9,3 +9,11 @@ credentials/
 whatsapp_sessions/
 *.db*
 .env*
+
+# Private Local RAG System & Database (do not push to GitHub)
+rag_data/
+data/
+knowledge.db*
+kb/
+kb_window.py
+DESIGN_KB.md
