@@ -302,15 +302,20 @@ class KnowledgeBaseWindow(QDialog):
         lay = QVBoxLayout(page)
 
         bar = QHBoxLayout()
-        self.btn_add_files = QPushButton("➕ Add Files")
+        self.btn_add_files = QPushButton("➕ Add File / Document")
+        self.btn_add_files.setToolTip("Select one or more PDF, DOCX, TXT, MD, JSON, CSV files")
         self.btn_add_files.clicked.connect(self._add_files)
-        self.btn_add_text = QPushButton("➕ Add Text")
+        self.btn_add_folder = QPushButton("📁 Add Folder")
+        self.btn_add_folder.setToolTip("Recursively import all supported documents from a folder")
+        self.btn_add_folder.clicked.connect(self._add_folder)
+        self.btn_add_text = QPushButton("📝 Add Text")
+        self.btn_add_text.setToolTip("Paste raw text directly into the RAG knowledge base")
         self.btn_add_text.clicked.connect(self._add_text)
         self.btn_reextract = QPushButton("⟳ Re-extract Entities")
         self.btn_reextract.clicked.connect(self._reextract_all)
         self.btn_delete_doc = QPushButton("🗑 Delete Selected")
         self.btn_delete_doc.clicked.connect(self._delete_document)
-        for btn in (self.btn_add_files, self.btn_add_text,
+        for btn in (self.btn_add_files, self.btn_add_folder, self.btn_add_text,
                     self.btn_reextract, self.btn_delete_doc):
             bar.addWidget(btn)
         bar.addStretch(1)
@@ -603,11 +608,7 @@ class KnowledgeBaseWindow(QDialog):
         self._set_busy(False, f"✗ {message}")
         self.refresh_all()
 
-    def _add_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Add documents", "",
-            "Documents (*.pdf *.docx *.txt *.md *.markdown *.json *.csv *.log *.rst *.tsv *.xml *.yaml *.yml)",
-        )
+    def _ingest_paths(self, paths: list[str]):
         if not paths:
             return
         extract = True
@@ -624,7 +625,10 @@ class KnowledgeBaseWindow(QDialog):
             for i, path in enumerate(paths):
                 def sub_progress(msg, frac, _i=i):
                     progress(f"[{_i + 1}/{len(paths)}] {msg}", (_i + frac) / len(paths))
-                results.append(self.kb.add_file(path, progress=sub_progress, extract=extract))
+                try:
+                    results.append(self.kb.add_file(path, progress=sub_progress, extract=extract))
+                except Exception as exc:
+                    results.append({"skipped": True, "error": str(exc), "path": path})
             return results
 
         def done(results):
@@ -634,10 +638,37 @@ class KnowledgeBaseWindow(QDialog):
             skipped = [r for r in results if r.get("skipped")]
             msg = f"✓ Added {len(added)} document(s)."
             if skipped:
-                msg += f" Skipped {len(skipped)} (duplicate or empty)."
+                msg += f" Skipped {len(skipped)} (duplicate, empty, or error)."
             self.doc_status.setText(msg)
 
         self._start_worker(job, done)
+
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add documents", "",
+            "Documents (*.pdf *.docx *.txt *.md *.markdown *.json *.csv *.log *.rst *.tsv *.xml *.yaml *.yml)",
+        )
+        self._ingest_paths(paths)
+
+    def _add_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Select folder to index into RAG Knowledge Base", "")
+        if not folder:
+            return
+        from kb.ingest import SUPPORTED_EXTS
+        paths: list[str] = []
+        for root, _dirs, files in os.walk(folder):
+            for fname in files:
+                ext = os.path.splitext(fname)[1].lower()
+                if ext in SUPPORTED_EXTS:
+                    paths.append(os.path.join(root, fname))
+        if not paths:
+            QMessageBox.information(
+                self, "No Supported Documents",
+                f"No supported files found in:\n{folder}\n\n"
+                f"Supported: {', '.join(sorted(SUPPORTED_EXTS))}",
+            )
+            return
+        self._ingest_paths(paths)
 
     def _add_text(self):
         dialog = QDialog(self)

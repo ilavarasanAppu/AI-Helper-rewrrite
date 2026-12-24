@@ -441,10 +441,13 @@ def main():
 
     ollama_svc = OllamaService(
         base_url=config.get("ollama_url", "http://localhost:11434"),
-        default_model=config.get("default_model", "lfm2.5-thinking:latest"),
-        keep_alive=config.get("keep_alive", "2m")
+        default_model=config.get("default_model", "gemma4:e2b"),
+        keep_alive=config.get("keep_alive", "2m"),
+        config=config,
     )
-    print(f"  Using model: {ollama_svc.get_model_name()}")
+    print(f"  Using model: {ollama_svc.get_provider_name()} / {ollama_svc.get_model_name()}")
+    if ollama_svc.fallback_model:
+        print(f"  Fallback model: {ollama_svc.fallback_provider} / {ollama_svc.fallback_model}")
 
     audio_svc = AudioService(whisper_size=config.get("whisper_model_size", "base"))
     image_svc = ImageService(api_url=config.get("sd_api_url", "http://127.0.0.1:7860/sdapi/v1/txt2img"))
@@ -462,6 +465,7 @@ def main():
     )
     kb_window = KnowledgeBaseWindow(kb_store, ollama_svc)
     kb_popup = EntityDetailsPopup(kb_store, kb_window)
+    window.kb_window = kb_window
 
     # Connect thread-safe hotkey bridge signals
     bridge = HotkeyBridge()

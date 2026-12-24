@@ -489,9 +489,13 @@ class SettingsDialog(QDialog):
         theme_tab = self._build_theme_tab()
         tabs.addTab(theme_tab, "🎨 Theme")
 
-        # AI Provider Tab (separate category for provider endpoint & api key)
+        # AI Provider Tab (provider endpoints & api keys)
         provider_tab = self._build_provider_tab()
-        tabs.addTab(provider_tab, "🤖 AI Provider")
+        tabs.addTab(provider_tab, "🤖 AI Providers")
+
+        # Separate Models Tab (independent Default & Fallback selection across ALL models)
+        models_tab = self._build_models_tab()
+        tabs.addTab(models_tab, "🧠 Models")
 
         # History Tab
         history_tab = self._build_history_tab()
@@ -584,17 +588,15 @@ class SettingsDialog(QDialog):
         self.api_key_input.setVisible(False)
         prof_layout.addRow("API key:", self.api_key_input)
 
-        self.default_model_combo = QComboBox(self)
-        self.default_model_combo.setEditable(True)
-        prof_layout.addRow("Default model:", self.default_model_combo)
-
-        self.fallback_model_combo = QComboBox(self)
-        self.fallback_model_combo.setEditable(True)
-        prof_layout.addRow("Fallback model:", self.fallback_model_combo)
+        # Track loaded models for the provider currently being edited
+        self._editor_models: List[str] = []
+        self.editor_models_info = QLabel("0 models cached", self)
+        self.editor_models_info.setStyleSheet("color: #34d399; font-size: 11px;")
+        prof_layout.addRow("Provider models:", self.editor_models_info)
 
         # action buttons for profile
         btn_row = QHBoxLayout()
-        self.load_models_btn = QPushButton("⬇ Load models from /v1/models", self)
+        self.load_models_btn = QPushButton("⬇ Load models", self)
         self.load_models_btn.clicked.connect(self._load_provider_models)
         self.save_profile_btn = QPushButton("💾 Save Profile", self)
         self.save_profile_btn.clicked.connect(self._save_profile)
@@ -616,14 +618,143 @@ class SettingsDialog(QDialog):
         self.provider_list.currentItemChanged.connect(self._on_select_provider)
         self.provider_list.setMinimumHeight(120)
         list_layout.addWidget(self.provider_list)
-        list_layout.addWidget(QLabel("Select a provider to edit its profile. Multiple OpenAI-compatible endpoints are supported."))
+        list_layout.addWidget(QLabel("Select a provider to edit its profile. Default & Fallback models are configured separately in the 'Models' tab."))
         layout.addWidget(list_group)
 
         # connections
         self.provider_type_combo.currentTextChanged.connect(self._on_provider_type_changed)
         self.active_provider_combo.currentTextChanged.connect(self._on_active_provider_changed)
 
-        return widget    # ---- History Tab ----
+        return widget
+
+    # ---- Separate Models Tab (Default & Fallback across ALL providers) ----
+    def _build_models_tab(self):
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setSpacing(12)
+
+        info = QLabel(
+            "Default and Fallback models are configured independently.\n"
+            "Both dropdowns list ALL available models across every saved provider."
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+        layout.addWidget(info)
+
+        # Default Model Group
+        default_group = QGroupBox("Default Model (Primary)", self)
+        def_layout = QFormLayout(default_group)
+        def_layout.setSpacing(8)
+        self.default_model_combo = QComboBox(self)
+        self.default_model_combo.setEditable(True)
+        self.default_model_combo.setInsertPolicy(QComboBox.NoInsert)
+        def_layout.addRow("Default model:", self.default_model_combo)
+        self.default_provider_label = QLabel("—", self)
+        self.default_provider_label.setStyleSheet("color: #818cf8; font-size: 11px;")
+        def_layout.addRow("Provider:", self.default_provider_label)
+        self.default_model_combo.currentIndexChanged.connect(
+            lambda _i: self._update_model_provider_label(self.default_model_combo, self.default_provider_label)
+        )
+        layout.addWidget(default_group)
+
+        # Fallback Model Group
+        fallback_group = QGroupBox("Fallback Model (Auto-used if Default fails)", self)
+        fb_layout = QFormLayout(fallback_group)
+        fb_layout.setSpacing(8)
+        self.fallback_model_combo = QComboBox(self)
+        self.fallback_model_combo.setEditable(True)
+        self.fallback_model_combo.setInsertPolicy(QComboBox.NoInsert)
+        fb_layout.addRow("Fallback model:", self.fallback_model_combo)
+        self.fallback_provider_label = QLabel("—", self)
+        self.fallback_provider_label.setStyleSheet("color: #34d399; font-size: 11px;")
+        fb_layout.addRow("Provider:", self.fallback_provider_label)
+        self.fallback_model_combo.currentIndexChanged.connect(
+            lambda _i: self._update_model_provider_label(self.fallback_model_combo, self.fallback_provider_label)
+        )
+        layout.addWidget(fallback_group)
+
+        refresh_btn = QPushButton("🔄 Refresh All Available Models", self)
+        refresh_btn.clicked.connect(self._refresh_all_model_combos)
+        layout.addWidget(refresh_btn, alignment=Qt.AlignLeft)
+
+        layout.addStretch()
+        return widget
+
+    def _update_model_provider_label(self, combo: QComboBox, label: QLabel):
+        data = combo.currentData()
+        if isinstance(data, tuple) and len(data) == 2:
+            label.setText(str(data[0]))
+        else:
+            label.setText("auto-detect")
+
+    def _collect_all_models(self) -> List[Tuple[str, str]]:
+        """Return deduplicated (provider, model) pairs from ALL enabled saved providers."""
+        providers = self.config.get("providers", {}) or {}
+        items: List[Tuple[str, str]] = []
+        seen = set()
+        for pname, pcfg in providers.items():
+            if not isinstance(pcfg, dict) or not pcfg.get("enabled", True):
+                continue
+            for m in (pcfg.get("models") or []):
+                m_str = (m or "").strip()
+                if m_str and (pname, m_str) not in seen:
+                    seen.add((pname, m_str))
+                    items.append((pname, m_str))
+        return items
+
+    def _combo_selection_to_pair(self, combo: QComboBox) -> Tuple[str, str]:
+        """Extract (provider, model) from a model combobox."""
+        idx = combo.currentIndex()
+        text = combo.currentText().strip()
+        if idx >= 0 and combo.itemText(idx).strip() == text:
+            data = combo.itemData(idx)
+            if isinstance(data, tuple) and len(data) == 2:
+                return str(data[0]), str(data[1])
+        # Support manual "provider / model" typing
+        if " / " in text:
+            p, m = text.split(" / ", 1)
+            return p.strip(), m.strip()
+        return "", text
+
+    def _refresh_all_model_combos(self):
+        """Populate both Default and Fallback comboboxes with ALL models across ALL providers."""
+        cur_def = self._combo_selection_to_pair(self.default_model_combo) if hasattr(self, "default_model_combo") else ("", "")
+        cur_fb = self._combo_selection_to_pair(self.fallback_model_combo) if hasattr(self, "fallback_model_combo") else ("", "")
+
+        def_provider = cur_def[0] or self.config.get("default_provider", "")
+        def_model = cur_def[1] or self.config.get("default_model", "")
+        fb_provider = cur_fb[0] or self.config.get("fallback_provider", "")
+        fb_model = cur_fb[1] or self.config.get("fallback_model", "")
+
+        all_items = self._collect_all_models()
+
+        for combo, target_p, target_m, allow_none in (
+            (self.default_model_combo, def_provider, def_model, False),
+            (self.fallback_model_combo, fb_provider, fb_model, True),
+        ):
+            combo.blockSignals(True)
+            combo.clear()
+            if allow_none:
+                combo.addItem("(None)", ("", ""))
+            selected_idx = -1
+            for pname, mname in all_items:
+                display = f"{pname} / {mname}"
+                combo.addItem(display, (pname, mname))
+                row = combo.count() - 1
+                if mname == target_m and (not target_p or pname == target_p):
+                    selected_idx = row
+                elif selected_idx < 0 and target_m and mname == target_m:
+                    selected_idx = row
+            if selected_idx >= 0:
+                combo.setCurrentIndex(selected_idx)
+            elif target_m:
+                combo.setEditText(f"{target_p} / {target_m}" if target_p else target_m)
+            elif allow_none:
+                combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+
+        self._update_model_provider_label(self.default_model_combo, self.default_provider_label)
+        self._update_model_provider_label(self.fallback_model_combo, self.fallback_provider_label)
     def _build_history_tab(self):
         widget = QWidget()
         layout = QFormLayout(widget)
@@ -743,6 +874,7 @@ class SettingsDialog(QDialog):
     def _load_saved_values(self):
         self.theme_combo.setCurrentText(self.config.get("theme", "system"))
         self._refresh_provider_list()
+        self._refresh_all_model_combos()
         self.history_success_only.setChecked(not self.config.get("history_store_success_only", False))
         self.history_initiated.setChecked(self.config.get("history_store_initiated", True))
 
@@ -806,24 +938,8 @@ class SettingsDialog(QDialog):
         self.provider_type_combo.setCurrentText(cfg.get("type", self._infer_type(name)))
         self.endpoint_input.setText(cfg.get("endpoint", ""))
         self.api_key_input.setText(cfg.get("api_key", ""))
-        self.default_model_combo.blockSignals(True)
-        self.fallback_model_combo.blockSignals(True)
-        try:
-            self.default_model_combo.clear()
-            self.fallback_model_combo.clear()
-            models = cfg.get("models", [])
-            for m in models:
-                if m:
-                    self.default_model_combo.addItem(m)
-                    self.fallback_model_combo.addItem(m)
-            if not models:
-                self.default_model_combo.addItem("")
-                self.fallback_model_combo.addItem("")
-            self.default_model_combo.setCurrentText(cfg.get("default_model", ""))
-            self.fallback_model_combo.setCurrentText(cfg.get("fallback_model", ""))
-        finally:
-            self.default_model_combo.blockSignals(False)
-            self.fallback_model_combo.blockSignals(False)
+        self._editor_models = [m for m in (cfg.get("models") or []) if m]
+        self.editor_models_info.setText(f"{len(self._editor_models)} model(s) cached")
         self._on_provider_type_changed(self.provider_type_combo.currentText())
 
     def _clear_profile_editor(self):
@@ -833,8 +949,8 @@ class SettingsDialog(QDialog):
         self.provider_type_combo.setCurrentText("openai-compatible")
         self.endpoint_input.clear()
         self.api_key_input.clear()
-        self.default_model_combo.clear()
-        self.fallback_model_combo.clear()
+        self._editor_models = []
+        self.editor_models_info.setText("0 model(s) cached")
         self.api_key_input.setVisible(True)
 
     def _on_provider_type_changed(self, ptype: str):
@@ -905,20 +1021,19 @@ class SettingsDialog(QDialog):
             else:
                 models = [m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
 
-            self.default_model_combo.blockSignals(True)
-            self.fallback_model_combo.blockSignals(True)
-            self.default_model_combo.clear()
-            self.fallback_model_combo.clear()
-            for m in models:
-                self.default_model_combo.addItem(m)
-                self.fallback_model_combo.addItem(m)
+            self._editor_models = [m for m in models if m]
+            self.editor_models_info.setText(f"{len(self._editor_models)} model(s) loaded")
+            edit_name = self.provider_name_input.text().strip()
+            if edit_name:
+                self.config.setdefault("providers", {})
+                self.config["providers"].setdefault(edit_name, {})["models"] = list(self._editor_models)
+            self._refresh_all_model_combos()
             if not models:
                 QMessageBox.information(self, "Models", "No models returned from the endpoint.")
-            self.default_model_combo.blockSignals(False)
-            self.fallback_model_combo.blockSignals(False)
             self.load_models_btn.setText("\u2713 Models Loaded")
+            self.load_models_btn.setEnabled(True)
         except Exception as e:
-            self.load_models_btn.setText("\u2b07 Load models from /v1/models")
+            self.load_models_btn.setText("\u2b07 Load models")
             self.load_models_btn.setEnabled(True)
             QMessageBox.warning(self, "Error", f"Failed to load models: {e}")
 
@@ -926,18 +1041,15 @@ class SettingsDialog(QDialog):
         name = self.provider_name_input.text().strip()
         ptype = self.provider_type_combo.currentText()
         endpoint = self.endpoint_input.text().strip()
-        default_model = self.default_model_combo.currentText().strip()
-        fallback_model = self.fallback_model_combo.currentText().strip()
-        models = [self.default_model_combo.itemText(i).strip()
-                  for i in range(self.default_model_combo.count())
-                  if self.default_model_combo.itemText(i).strip()]
+        models = list(getattr(self, "_editor_models", []))
+        existing = self.config.get("providers", {}).get(name, {}) or {}
         provider_cfg = {
             "type": ptype,
             "enabled": True,
             "endpoint": endpoint,
-            "models": models,
-            "default_model": default_model,
-            "fallback_model": fallback_model,
+            "models": models if models else list(existing.get("models") or []),
+            "default_model": existing.get("default_model", ""),
+            "fallback_model": existing.get("fallback_model", ""),
         }
         if ptype in ("openai-compatible", "google"):
             provider_cfg["api_key"] = self.api_key_input.text().strip()
@@ -957,6 +1069,7 @@ class SettingsDialog(QDialog):
         self.config.setdefault("providers", {})
         self.config["providers"][name] = provider_cfg
         self._refresh_provider_list()
+        self._refresh_all_model_combos()
         self.provider_name_input.setText(name)
         self._editing_provider = name
         QMessageBox.information(self, "Saved", f"Provider profile '{name}' saved.")
@@ -988,8 +1101,12 @@ class SettingsDialog(QDialog):
         provider = self.active_provider_combo.currentText().strip()
         if not provider:
             provider = "ollama"
-        default_model = self.default_model_combo.currentText().strip()
-        fallback_model = self.fallback_model_combo.currentText().strip()
+
+        def_provider, default_model = self._combo_selection_to_pair(self.default_model_combo)
+        fb_provider, fallback_model = self._combo_selection_to_pair(self.fallback_model_combo)
+        if fallback_model == "(None)":
+            fallback_model = ""
+            fb_provider = ""
 
         # Persist the currently edited profile as well (Save & Apply also saves it)
         edit_name, edit_cfg = self._profile_from_editor()
@@ -1001,8 +1118,9 @@ class SettingsDialog(QDialog):
         self.config["ai_provider"] = provider
         if default_model:
             self.config["default_model"] = default_model
-        if fallback_model:
-            self.config["fallback_model"] = fallback_model
+            self.config["default_provider"] = def_provider or provider
+        self.config["fallback_model"] = fallback_model
+        self.config["fallback_provider"] = fb_provider if fallback_model else ""
 
         # Persist per-action custom system prompts (only non-default overrides)
         action_prompts = {}
@@ -1591,23 +1709,36 @@ class NearbySuggestionPopup(QWidget):
     def refresh_model_dropdown(self):
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
-        models = self.ollama.get_available_models()
-        active = self.ollama.get_model_name()
-        if not models:
-            models = [active]
-        for m in models:
-            self.model_combo.addItem(f"⚡ {m}")
-        for i in range(self.model_combo.count()):
-            name = self.model_combo.itemText(i).replace("⚡ ", "").strip()
-            if name == active:
-                self.model_combo.setCurrentIndex(i)
-                break
+        all_items = self.ollama.get_all_provider_models(include_live=False)
+        active_model = self.ollama.get_model_name()
+        active_provider = self.ollama.get_provider_name()
+        if not all_items:
+            all_items = [(active_provider, active_model)]
+        selected_idx = -1
+        for pname, mname in all_items:
+            self.model_combo.addItem(f"⚡ {pname} / {mname}", (pname, mname))
+            row = self.model_combo.count() - 1
+            if mname == active_model and pname == active_provider:
+                selected_idx = row
+            elif selected_idx < 0 and mname == active_model:
+                selected_idx = row
+        if selected_idx >= 0:
+            self.model_combo.setCurrentIndex(selected_idx)
         self.model_combo.blockSignals(False)
 
     def _on_model_changed(self, text: str):
-        if text:
+        if not text:
+            return
+        data = self.model_combo.currentData()
+        if isinstance(data, tuple) and len(data) == 2:
+            self.ollama.set_model(str(data[1]), provider=str(data[0]))
+        else:
             model_name = text.replace("⚡ ", "").strip()
-            self.ollama.set_model(model_name)
+            if " / " in model_name:
+                p, m = model_name.split(" / ", 1)
+                self.ollama.set_model(m.strip(), provider=p.strip())
+            else:
+                self.ollama.set_model(model_name)
 
     def _set_view_visible(self, suggestion_mode: bool):
         self.suggest_frame.setVisible(suggestion_mode)
@@ -1971,6 +2102,12 @@ class AIHelperWindow(QWidget):
         self.refresh_skill_dropdown()
         self.skill_combo.activated.connect(self._on_skill_selected)
 
+        self.rag_btn = QPushButton("📚 RAG", self.card)
+        self.rag_btn.setFixedHeight(22)
+        self.rag_btn.setToolTip("Open Knowledge Base / RAG Manager (add files, folders, documents, text)")
+        self.rag_btn.setStyleSheet("QPushButton { background-color: #272730; color: #a5b4fc; border: 1px solid #3f3f4e; border-radius: 6px; padding: 2px 8px; font-size: 10px; font-weight: bold; } QPushButton:hover { background-color: #4338ca; color: #ffffff; }")
+        self.rag_btn.clicked.connect(self.open_rag_window)
+
         self.settings_btn = QPushButton("⚙ Settings", self.card)
         self.settings_btn.setFixedHeight(22)
         self.settings_btn.setStyleSheet("QPushButton { background-color: #272730; color: #fbbf24; border: 1px solid #3f3f4e; border-radius: 6px; padding: 2px 8px; font-size: 10px; font-weight: bold; } QPushButton:hover { background-color: #3f3f4e; }")
@@ -2002,6 +2139,7 @@ class AIHelperWindow(QWidget):
         top_bar.addStretch()
         top_bar.addWidget(self.model_combo)
         top_bar.addWidget(self.skill_combo)
+        top_bar.addWidget(self.rag_btn)
         top_bar.addWidget(self.settings_btn)
         top_bar.addWidget(self.help_btn)
         top_bar.addWidget(hist_btn)
@@ -2377,6 +2515,16 @@ class AIHelperWindow(QWidget):
             self.writing_copy_btn.setText("✓")
             QTimer.singleShot(1200, lambda: self.writing_copy_btn.setText("📋"))
 
+    def open_rag_window(self):
+        kb_win = getattr(self, "kb_window", None)
+        if kb_win is not None:
+            kb_win.open_window()
+        else:
+            QMessageBox.information(
+                self, "Knowledge Base / RAG",
+                "Knowledge Base window is not initialized. Restart the app from main.py."
+            )
+
     def open_settings(self):
         dlg = SettingsDialog(self.config, self)
         if dlg.exec():
@@ -2395,19 +2543,32 @@ class AIHelperWindow(QWidget):
     def refresh_model_dropdown(self):
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
-        models = self.ollama.get_available_models()
-        active = self.ollama.get_model_name()
-        if not models:
-            models = [active]
-        for m in models:
-            self.model_combo.addItem(m)
-        idx = self.model_combo.findText(active)
-        if idx >= 0:
-            self.model_combo.setCurrentIndex(idx)
+        all_items = self.ollama.get_all_provider_models(include_live=False)
+        active_model = self.ollama.get_model_name()
+        active_provider = self.ollama.get_provider_name()
+        if not all_items:
+            all_items = [(active_provider, active_model)]
+        selected_idx = -1
+        for pname, mname in all_items:
+            self.model_combo.addItem(f"{pname} / {mname}", (pname, mname))
+            row = self.model_combo.count() - 1
+            if mname == active_model and pname == active_provider:
+                selected_idx = row
+            elif selected_idx < 0 and mname == active_model:
+                selected_idx = row
+        if selected_idx >= 0:
+            self.model_combo.setCurrentIndex(selected_idx)
         self.model_combo.blockSignals(False)
 
     def _on_model_changed(self, model_name: str):
-        if model_name:
+        if not model_name:
+            return
+        data = self.model_combo.currentData()
+        if isinstance(data, tuple) and len(data) == 2:
+            provider, model = str(data[0]), str(data[1])
+            self.ollama.set_model(model, provider=provider)
+            self.status_label.setText(f"Model: {provider} / {model}")
+        else:
             self.ollama.set_model(model_name)
             self.status_label.setText(f"Model: {model_name}")
 

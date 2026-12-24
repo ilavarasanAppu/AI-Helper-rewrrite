@@ -132,8 +132,12 @@ class OllamaService:
                  config: Optional[dict] = None):
         self.base_url = base_url.rstrip("/")
         self.default_model = default_model
+        self.default_provider = "ollama"
+        self.fallback_model: str = ""
+        self.fallback_provider: str = ""
         self.keep_alive = keep_alive
         self._selected_model: Optional[str] = None
+        self._selected_provider: Optional[str] = None
         self.provider = "ollama"
         self.provider_type = "ollama"
         self.api_key = ""
@@ -142,53 +146,138 @@ class OllamaService:
             self.configure_from_config(self._config)
         self._resolve_model()
 
-    def configure_from_config(self, config: dict):
-        """Update provider, endpoint, and API key from configuration."""
-        self._config = config
-        self.provider = config.get("ai_provider", "ollama").lower()
-        providers = config.get("providers", {})
-        provider_cfg = providers.get(self.provider, {}) or {}
-
-        # Provider type determines API shape (ollama vs OpenAI-compatible v1)
-        self.provider_type = provider_cfg.get("type")
-        if not self.provider_type:
-            self.provider_type = "ollama" if self.provider == "ollama" else "openai-compatible"
-
-        endpoint = provider_cfg.get("endpoint", "")
-        if endpoint:
-            self.base_url = endpoint.rstrip("/")
-        elif self.provider_type == "ollama":
-            self.base_url = config.get("ollama_url", "http://localhost:11434").rstrip("/")
-        elif self.provider_type == "openai-compatible":
-            # fall back to legacy named endpoints
-            if self.provider == "lm_studio":
-                self.base_url = "http://localhost:1234/v1"
-            elif self.provider == "openai":
-                self.base_url = "https://api.openai.com/v1"
+    def _get_provider_connection(self, provider_name: str) -> Tuple[str, str, str]:
+        """Return (provider_type, base_url, api_key) for any configured provider."""
+        providers = self._config.get("providers", {}) or {}
+        # Case-insensitive lookup fallback
+        cfg = providers.get(provider_name)
+        if cfg is None:
+            for k, v in providers.items():
+                if k.lower() == (provider_name or "").lower():
+                    cfg = v
+                    break
+        cfg = cfg or {}
+        ptype = cfg.get("type")
+        if not ptype:
+            ptype = "ollama" if (provider_name or "").lower() == "ollama" else "openai-compatible"
+        endpoint = (cfg.get("endpoint") or "").rstrip("/")
+        if not endpoint:
+            if ptype == "ollama":
+                endpoint = self._config.get("ollama_url", "http://localhost:11434").rstrip("/")
+            elif ptype == "google":
+                endpoint = "https://generativelanguage.googleapis.com/v1beta"
+            elif (provider_name or "").lower() == "openai":
+                endpoint = "https://api.openai.com/v1"
             else:
-                self.base_url = "http://localhost:1234/v1"
-        else:
-            self.base_url = "http://localhost:11434"
+                endpoint = "http://localhost:1234/v1"
+        api_key = cfg.get("api_key", "") or ""
+        return ptype, endpoint, api_key
 
-        self.api_key = provider_cfg.get("api_key", "")
-        def_model = provider_cfg.get("default_model") or config.get("default_model")
+    def _find_provider_for_model(self, model_name: str) -> Optional[str]:
+        """Find the first enabled configured provider that lists model_name."""
+        if not model_name:
+            return None
+        providers = self._config.get("providers", {}) or {}
+        # Prefer active provider if it owns the model
+        active = self._selected_provider or self.provider
+        active_cfg = providers.get(active, {}) or {}
+        if model_name in (active_cfg.get("models") or []):
+            return active
+        for pname, pcfg in providers.items():
+            if not isinstance(pcfg, dict) or not pcfg.get("enabled", True):
+                continue
+            if model_name in (pcfg.get("models") or []):
+                return pname
+        return None
+
+    def configure_from_config(self, config: dict):
+        """Update provider, endpoint, API key, default model, and fallback model from configuration."""
+        self._config = config
+        self.provider = config.get("ai_provider", "ollama")
+        providers = config.get("providers", {}) or {}
+        # Match key case-insensitively while preserving stored key name
+        matched_key = self.provider
+        if matched_key not in providers:
+            for k in providers:
+                if k.lower() == self.provider.lower():
+                    matched_key = k
+                    break
+        self.provider = matched_key
+        self._selected_provider = matched_key
+
+        ptype, endpoint, api_key = self._get_provider_connection(matched_key)
+        self.provider_type = ptype
+        self.base_url = endpoint
+        self.api_key = api_key
+
+        provider_cfg = providers.get(matched_key, {}) or {}
+        # Separate top-level default & fallback models take priority
+        def_model = config.get("default_model") or provider_cfg.get("default_model")
+        def_provider = config.get("default_provider") or self._find_provider_for_model(def_model) or matched_key
         if def_model:
             self.default_model = def_model
+            self.default_provider = def_provider
             self._selected_model = def_model
+            self._selected_provider = def_provider
+            p_type, p_url, p_key = self._get_provider_connection(def_provider)
+            self.provider_type = p_type
+            self.base_url = p_url
+            self.api_key = p_key
 
-    def _models_url(self) -> str:
+        fb_model = config.get("fallback_model") or provider_cfg.get("fallback_model") or ""
+        fb_provider = config.get("fallback_provider") or (self._find_provider_for_model(fb_model) if fb_model else "") or ""
+        self.fallback_model = fb_model
+        self.fallback_provider = fb_provider
+
+    def _models_url(self, base_url: Optional[str] = None) -> str:
         """OpenAI-compatible models list endpoint (respects an existing /v1 suffix)."""
-        base = self.base_url.rstrip("/")
+        base = (base_url or self.base_url).rstrip("/")
         if base.endswith("/v1"):
             return f"{base}/models"
         return f"{base}/v1/models"
 
-    def get_available_models(self) -> List[str]:
-        """Fetch list of installed models from active AI provider."""
+    def get_all_provider_models(self, include_live: bool = False) -> List[Tuple[str, str]]:
+        """Return deduplicated list of (provider_name, model_name) across ALL configured providers."""
+        providers = self._config.get("providers", {}) or {}
+        result: List[Tuple[str, str]] = []
+        seen = set()
+
+        def _add(pname: str, mname: str):
+            m = (mname or "").strip()
+            if not m:
+                return
+            key = (pname, m)
+            if key not in seen:
+                seen.add(key)
+                result.append(key)
+
+        for pname, pcfg in providers.items():
+            if not isinstance(pcfg, dict) or not pcfg.get("enabled", True):
+                continue
+            saved = pcfg.get("models") or []
+            for m in saved:
+                _add(pname, m)
+            if include_live:
+                for m in self._fetch_models_for_provider(pname):
+                    _add(pname, m)
+
+        # Also ensure configured default & fallback models are always present
+        if self.default_model:
+            _add(self.default_provider or self.provider, self.default_model)
+        if self.fallback_model:
+            _add(self.fallback_provider or self.provider, self.fallback_model)
+
+        if not result and self.default_model:
+            _add(self.provider, self.default_model)
+        return result
+
+    def _fetch_models_for_provider(self, provider_name: str) -> List[str]:
+        """Fetch live model list from a specific provider endpoint."""
+        ptype, endpoint, api_key = self._get_provider_connection(provider_name)
         try:
-            if self.provider_type == "ollama":
+            if ptype == "ollama":
                 req = urllib.request.Request(
-                    f"{self.base_url}/api/tags",
+                    f"{endpoint}/api/tags",
                     headers={"Content-Type": "application/json"},
                     method="GET"
                 )
@@ -199,20 +288,50 @@ class OllamaService:
                 elif isinstance(data, dict):
                     models = data.get("models", [])
                     return [m.get("name") for m in models if isinstance(m, dict) and m.get("name")]
-
-            else:  # openai-compatible: lm_studio, openai, or custom multi-endpoint
+            elif ptype == "google":
+                if not api_key:
+                    return []
+                req = urllib.request.Request(f"{endpoint}/models?key={api_key}", method="GET")
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                out = []
+                for m in data.get("models", []):
+                    name = m.get("name", "") if isinstance(m, dict) else ""
+                    if name:
+                        out.append(name[len("models/"):] if name.startswith("models/") else name)
+                return out
+            else:  # openai-compatible
                 headers = {"Content-Type": "application/json"}
-                if self.api_key:
-                    headers["Authorization"] = f"Bearer {self.api_key}"
-                req = urllib.request.Request(self._models_url(), headers=headers, method="GET")
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                req = urllib.request.Request(self._models_url(endpoint), headers=headers, method="GET")
                 with urllib.request.urlopen(req, timeout=4) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 return [m.get("id") for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
         except Exception:
-            pass
+            return []
+
+    def get_available_models(self, include_all: bool = False) -> List[str]:
+        """Fetch list of installed/configured models.
+
+        When include_all=True, returns unique model names across ALL configured providers.
+        """
+        if include_all:
+            seen = set()
+            out = []
+            for _pname, mname in self.get_all_provider_models(include_live=False):
+                if mname not in seen:
+                    seen.add(mname)
+                    out.append(mname)
+            return out
+
+        live = self._fetch_models_for_provider(self._selected_provider or self.provider)
+        if live:
+            return live
 
         # Fallback to configured models list if API is unreachable
-        provider_cfg = self._config.get("providers", {}).get(self.provider, {})
+        providers = self._config.get("providers", {}) or {}
+        provider_cfg = providers.get(self._selected_provider or self.provider, {}) or {}
         return provider_cfg.get("models", [])
 
     def _resolve_model(self):
@@ -235,16 +354,15 @@ class OllamaService:
             model_name = self.default_model
         self._selected_model = model_name
 
-    def stream_generate(self, prompt: str, system_prompt: str = "",
-                        model: Optional[str] = None,
-                        temperature: Optional[float] = None) -> Generator[str, None, None]:
-        """Stream response chunks from Ollama or OpenAI/LM Studio API."""
-        selected_model = model or self.default_model
-        self.ensure_model_loaded(selected_model)
-        temp = temperature if temperature is not None else 0.6
+    def _stream_from_provider(self, provider_name: str, selected_model: str,
+                              prompt: str, system_prompt: str, temp: float) -> Generator[str, None, None]:
+        """Stream chunks from a specific provider/model. Raises on connection/API error."""
+        ptype, base_url, api_key = self._get_provider_connection(provider_name)
 
-        # --- OpenAI or LM Studio API format ---
-        if self.provider_type == "openai-compatible" or self.provider in ("lm_studio", "openai") or "/v1" in self.base_url:
+        # --- OpenAI-compatible API format ---
+        if ptype == "openai-compatible" or (ptype != "ollama" and ptype != "google") or "/v1" in base_url:
+            if ptype == "google":
+                raise RuntimeError("Google provider streaming uses Gemini API format")
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
@@ -257,34 +375,55 @@ class OllamaService:
                 "temperature": temp,
             }
             headers = {"Content-Type": "application/json"}
-            if self.api_key:
-                headers["Authorization"] = f"Bearer {self.api_key}"
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
 
+            chat_url = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
             req = urllib.request.Request(
-                f"{self.base_url}/chat/completions",
+                chat_url,
                 data=json.dumps(payload).encode("utf-8"),
                 headers=headers
             )
-            try:
-                with urllib.request.urlopen(req, timeout=45) as response:
-                    for line in response:
-                        if not line:
+            with urllib.request.urlopen(req, timeout=45) as response:
+                for line in response:
+                    if not line:
+                        continue
+                    line_str = line.decode("utf-8").strip()
+                    if line_str.startswith("data: "):
+                        data_str = line_str[6:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                            delta = chunk.get("choices", [{}])[0].get("delta", {})
+                            content = delta.get("content", "")
+                            if content:
+                                yield content
+                        except Exception:
                             continue
-                        line_str = line.decode("utf-8").strip()
-                        if line_str.startswith("data: "):
-                            data_str = line_str[6:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data_str)
-                                delta = chunk.get("choices", [{}])[0].get("delta", {})
-                                content = delta.get("content", "")
-                                if content:
-                                    yield content
-                            except Exception:
-                                continue
-            except Exception as e:
-                yield f"\n[Error connecting to {self.provider}: {str(e)}]"
+            return
+
+        # --- Google Gemini API format ---
+        if ptype == "google":
+            if not api_key:
+                raise RuntimeError("Google API key is missing")
+            url = f"{base_url}/models/{selected_model}:generateContent?key={api_key}"
+            body: dict = {"contents": [{"parts": [{"text": prompt}]}]}
+            if system_prompt:
+                body["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(req, timeout=45) as response:
+                data = json.loads(response.read().decode("utf-8"))
+                candidates = data.get("candidates") or []
+                if candidates:
+                    parts = candidates[0].get("content", {}).get("parts") or []
+                    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+                    if text:
+                        yield text
             return
 
         # --- Native Ollama API format ---
@@ -300,26 +439,58 @@ class OllamaService:
                 "repeat_penalty": 1.1
             }
         }
-
         req = urllib.request.Request(
-            f"{self.base_url}/api/generate",
+            f"{base_url}/api/generate",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"}
         )
+        with urllib.request.urlopen(req, timeout=45) as response:
+            for line in response:
+                if not line:
+                    continue
+                chunk = json.loads(line.decode("utf-8"))
+                resp_text = chunk.get("response", "")
+                if resp_text:
+                    yield resp_text
+                if chunk.get("done", False):
+                    break
 
+    def stream_generate(self, prompt: str, system_prompt: str = "",
+                        model: Optional[str] = None,
+                        temperature: Optional[float] = None,
+                        provider: Optional[str] = None) -> Generator[str, None, None]:
+        """Stream response chunks from active provider/model with automatic fallback."""
+        selected_model = model or self._selected_model or self.default_model
+        selected_provider = provider or (
+            self._find_provider_for_model(selected_model) if model else None
+        ) or self._selected_provider or self.default_provider or self.provider
+        self.ensure_model_loaded(selected_model)
+        temp = temperature if temperature is not None else 0.6
+
+        yielded_any = False
         try:
-            with urllib.request.urlopen(req, timeout=45) as response:
-                for line in response:
-                    if not line:
-                        continue
-                    chunk = json.loads(line.decode("utf-8"))
-                    resp_text = chunk.get("response", "")
-                    if resp_text:
-                        yield resp_text
-                    if chunk.get("done", False):
-                        break
-        except Exception as e:
-            yield f"\n[Error connecting to Ollama: {str(e)}. Ensure 'ollama serve' is running and model '{selected_model}' is installed.]"
+            for chunk in self._stream_from_provider(selected_provider, selected_model, prompt, system_prompt, temp):
+                yielded_any = True
+                yield chunk
+            return
+        except Exception as primary_err:
+            # Automatically fall back to separate fallback model if configured
+            fb_model = self.fallback_model
+            fb_provider = self.fallback_provider or (
+                self._find_provider_for_model(fb_model) if fb_model else ""
+            ) or selected_provider
+            if not yielded_any and fb_model and (fb_model != selected_model or fb_provider != selected_provider):
+                try:
+                    for chunk in self._stream_from_provider(fb_provider, fb_model, prompt, system_prompt, temp):
+                        yield chunk
+                    return
+                except Exception as fb_err:
+                    yield (
+                        f"\n[Error connecting to {selected_provider}/{selected_model}: {primary_err}. "
+                        f"Fallback {fb_provider}/{fb_model} also failed: {fb_err}]"
+                    )
+                    return
+            yield f"\n[Error connecting to {selected_provider}/{selected_model}: {primary_err}]"
 
     def generate_full(self, prompt: str, system_prompt: str = "",
                       model: Optional[str] = None,
@@ -381,13 +552,16 @@ class OllamaService:
     def get_model_name(self) -> str:
         return self._selected_model or self.default_model
 
+    def get_provider_name(self) -> str:
+        return self._selected_provider or self.default_provider or self.provider
+
     def get_model_for_action(self, action: str) -> str:
         """Return preferred model for an action, falling back to default if not available."""
         preferred = self._ACTION_MODELS.get(action)
-        available = self.get_available_models()
+        available = self.get_available_models(include_all=True)
         if preferred and preferred in available:
             return preferred
-        return self.default_model
+        return self._selected_model or self.default_model
 
     def _get_temperature_for_prompt(self, system_prompt: str) -> float:
         """Auto-determine temperature based on task type."""
@@ -402,11 +576,20 @@ class OllamaService:
             return 0.4
         return 0.6
 
-    def set_model(self, model_name: str):
-        """Dynamically switch active model."""
+    def set_model(self, model_name: str, provider: Optional[str] = None):
+        """Dynamically switch active model (and provider if specified or auto-detected)."""
         if model_name:
             self.default_model = model_name
             self._selected_model = model_name
+            target_provider = provider or self._find_provider_for_model(model_name)
+            if target_provider:
+                self._selected_provider = target_provider
+                self.default_provider = target_provider
+                self.provider = target_provider
+                ptype, endpoint, api_key = self._get_provider_connection(target_provider)
+                self.provider_type = ptype
+                self.base_url = endpoint
+                self.api_key = api_key
 
     def generate_diff(self, prompt: str, system_prompt: str = "",
                       model_a: Optional[str] = None, model_b: Optional[str] = None,
